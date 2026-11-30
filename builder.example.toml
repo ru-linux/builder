@@ -1,0 +1,12 @@
+# All relative paths are resolved against the invocation working directory.
+# Storage roots must be distinct and must not overlap (including through symlinks).
+recipes = "recipes"
+cache = "cache"
+work = "work"
+output = "repository"
+rootfs = "rootfs"
+apk = "/usr/bin/apk"
+# Omit jobs to use std::thread::available_parallelism().
+jobs = 8
+# Optional APKv3 package/index signing key. Never commit private key material.
+# sign_key = "/etc/ru-linux-builder/repository-key.pem"
