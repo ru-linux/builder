@@ -1,0 +1,42 @@
+[package]
+name = "hello"
+version = "1.0.0"
+release = 1
+description = "Hello ru-linux isolated pipeline fixture"
+license = "MIT"
+provides = ["hello-virtual"]
+
+[source]
+url = "https://github.com/ru-linux/builder/archive/test-fixture.tar"
+# Replaced by the integration test with the generated, locally cached source tarball digest.
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[build]
+system = "custom"
+profile = "server-v3"
+build = [
+    '''test "$JOBS" -gt 0
+case "$CFLAGS" in *-march=x86-64-v3*) ;; *) exit 1;; esac
+case "$CFLAGS" in *-flto=thin*) ;; *) exit 1;; esac
+test "$BUILDDIR" = /build/out
+test "$DESTDIR" = /build/dest
+test -f "$FILES/recipe.toml"
+test -d "$PATCHES"
+test -r /proc/self/status
+test ! -e /host-secret
+if touch /usr/forbidden 2>/dev/null; then exit 1; fi
+$CC $CPPFLAGS $CFLAGS hello.c $LDFLAGS -o "$BUILDDIR/hello"''',
+]
+install = [
+    '''mkdir -p "$DESTDIR/usr/bin" "$DESTDIR/usr/share/hello"
+cp "$BUILDDIR/hello" "$DESTDIR/usr/bin/hello"
+printf 'fixture documentation\n' > "$DESTDIR/usr/share/hello/readme"''',
+]
+
+[variants.test]
+package_suffix = "-test"
+build = ['test -x "$BUILDDIR/hello"']
+
+[subpackages.hello-doc]
+description = "Hello documentation"
+files = ["usr/share/hello"]

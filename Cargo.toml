@@ -1,0 +1,25 @@
+[package]
+name = "ru-linux-builder"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "MIT"
+description = "Isolated, commit-pinned build orchestrator for ru-linux"
+
+[dependencies]
+toml = { git = "https://github.com/toml-rs/toml", tag = "toml-v0.5.11" }
+
+clap = { git = "https://github.com/clap-rs/clap", tag = "v4.5.40", default-features = false, features = ["std", "help", "usage", "error-context"] }
+
+[patch.crates-io]
+clap_builder = { git = "https://github.com/clap-rs/clap", tag = "v4.5.40" }
+clap_lex = { git = "https://github.com/clap-rs/clap", tag = "v4.5.40" }
+anstyle = { git = "https://github.com/rust-cli/anstyle", tag = "v1.0.11" }
+serde = { git = "https://github.com/serde-rs/serde", tag = "v1.0.147" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

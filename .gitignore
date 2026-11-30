@@ -1,0 +1,12 @@
+/target/
+/.cache/
+/.cargo/
+/work/
+/cache/
+/repository/
+*.tmp
+
+__pycache__/
+*.pyc
+/rootfs/
+/builder.toml
