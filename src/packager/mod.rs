@@ -26,8 +26,8 @@ impl Packager {
         let version = format!("{}-r{}", string(&recipe.data, &["package", "version"])?, get(&recipe.data, &["package", "release"]).and_then(Value::as_integer).ok_or_else(|| error("missing release"))?);
         let final_path = self.output.join(format!("{name}-{version}.apk"));
         let temp = final_path.with_extension("apk.tmp");
-        let mut cmd = Command::new(&self.apk);
-        cmd.args(["mkpkg", "--compression", "zstd:3", "--compat", "3.0.0_pre3", "--files"]).arg(dest).arg("--output").arg(&temp);
+        let mut cmd = Command::new("unshare");
+        cmd.args(["--user", "--map-root-user"]).arg(&self.apk).args(["mkpkg", "--compression", "zstd:3", "--compat", "3.0.0_pre3", "--files"]).arg(dest).arg("--output").arg(&temp);
         for (key, value) in [("name", name.to_owned()), ("version", version.clone()), ("arch", "x86_64".into()), ("description", description.into()), ("license", string(&recipe.data, &["package", "license"])?.into()), ("origin", recipe.name().into()), ("build-time", "0".into())] {
             cmd.arg("--info").arg(format!("{key}:{value}"));
         }

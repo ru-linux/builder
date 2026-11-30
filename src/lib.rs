@@ -1,5 +1,7 @@
 //! ru-linux build engine. Build scripts are trusted input; isolation is fail-closed.
 pub mod cli;
+pub mod config;
+pub mod engine;
 pub mod kernel;
 pub mod packager;
 pub mod compiler;

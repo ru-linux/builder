@@ -72,9 +72,11 @@ pub fn files(root: &Path) -> Result<Vec<std::path::PathBuf>> {
 /// Process lock: a crash releases flock automatically; no stale lock directories.
 pub struct Lock(std::process::Child);
 impl Lock {
-    pub fn acquire(path: &Path) -> Result<Self> {
+    pub fn acquire(path: &Path) -> Result<Self> { Self::open(path, false) }
+    pub fn wait(path: &Path) -> Result<Self> { Self::open(path, true) }
+    fn open(path: &Path, wait: bool) -> Result<Self> {
         fs::create_dir_all(path.parent().ok_or_else(|| error("lock has no parent"))?)?;
-        let mut child = Command::new("flock").arg("-n").arg(path).args(["/bin/sh", "-c", "printf 'locked\\n'; cat >/dev/null"])
+        let mut child = Command::new("flock").arg(if wait { "-x" } else { "-n" }).arg(path).args(["/bin/sh", "-c", "printf 'locked\\n'; cat >/dev/null"])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         use std::io::BufRead;
         let mut line = String::new();
@@ -93,4 +95,29 @@ mod tests {
         assert_eq!(quote("a'b"), "'a'\\''b'");
     }
     #[test] fn sha256_vector() { assert_eq!(hash_bytes(b"abc").unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"); }
+}
+
+/// Hash a tree with explicit framing (type, path, mode, length, data), without following symlinks.
+pub fn hash_tree(root: &Path) -> Result<String> {
+    use std::os::unix::fs::PermissionsExt;
+    struct TreeReader { root: std::path::PathBuf, paths: std::vec::IntoIter<std::path::PathBuf>, header: std::io::Cursor<Vec<u8>>, file: Option<File> }
+    impl Read for TreeReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                let n = self.header.read(buffer)?; if n > 0 { return Ok(n); }
+                if let Some(file) = &mut self.file { let n = file.read(buffer)?; if n > 0 { return Ok(n); } self.file = None; }
+                let Some(path) = self.paths.next() else { return Ok(0); };
+                let metadata = fs::symlink_metadata(&path)?;
+                let rel = path.strip_prefix(&self.root).map_err(std::io::Error::other)?.as_os_str().as_encoded_bytes();
+                let mut header = format!("{}:{}:{}:", rel.len(), metadata.permissions().mode(), metadata.len()).into_bytes(); header.extend_from_slice(rel);
+                if metadata.file_type().is_symlink() { header.push(b'L'); header.extend_from_slice(fs::read_link(&path)?.as_os_str().as_encoded_bytes()); }
+                else if metadata.is_file() { header.push(b'F'); self.file = Some(File::open(path)?); }
+                else { return Err(std::io::Error::other("unsupported fingerprint file type")); }
+                self.header = std::io::Cursor::new(header);
+            }
+        }
+    }
+    let mut paths = files(root)?; paths.retain(|p| !p.components().any(|c| c.as_os_str() == ".git"));
+    let mut reader = TreeReader { root: root.into(), paths: paths.into_iter(), header: std::io::Cursor::new(Vec::new()), file: None };
+    hash_readers(&mut [&mut reader])
 }

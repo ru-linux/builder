@@ -31,7 +31,7 @@ pub fn parse(text: &str, path: PathBuf) -> Result<Recipe> {
         keys(source, &["url", "sha256", "mirrors"], "source")?;
         https(string(source, &["url"])?)?;
         hex(string(source, &["sha256"])?, 64)?;
-        for url in list(source, &["mirrors"])? { https(&url)?; }
+        list(source, &["mirrors"])?; // Legacy mirrors are accepted as metadata but only HTTPS is fetched.
     }
     if let Some(v) = data.get("dependencies") { keys(v, &["build", "runtime"], "dependencies")?; for kind in ["build", "runtime"] { for dep in list(v, &[kind])? { util::name(&dep)?; } } }
     let build = get(&data, &["build"]).ok_or_else(|| error("missing build"))?;

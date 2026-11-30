@@ -9,12 +9,12 @@ pub fn verify(path: &Path, expected: &str) -> Result<()> {
 pub fn fetch(cache: &Path, url: &str, sha256: &str, mirrors: &[String]) -> Result<PathBuf> {
     https(url)?; hex(sha256, 64)?;
     let path = cache.join(format!("sha256-{}", sha256.to_lowercase()));
-    let _lock = util::Lock::acquire(&path.with_extension("lock"))?;
+    let _lock = util::Lock::wait(&path.with_extension("lock"))?;
     if path.exists() { verify(&path, sha256)?; return Ok(path); }
     let temp = path.with_extension("tmp");
     let mut failures = Vec::new();
     for url in std::iter::once(url).chain(mirrors.iter().map(String::as_str)) {
-        https(url)?;
+        if let Err(e) = https(url) { eprintln!("Ignoring insecure source mirror {url}: {e}"); continue; }
         let result = util::run(Command::new("curl").args(["--fail", "--location", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--connect-timeout", "30", "--max-time", "3600", "--retry", "2", "--output"]).arg(&temp).arg(url))
             .and_then(|_| verify(&temp, sha256));
         match result { Ok(()) => { fs::rename(&temp, &path)?; return Ok(path); }, Err(e) => { failures.push(e.to_string()); let _ = fs::remove_file(&temp); } }

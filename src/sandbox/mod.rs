@@ -58,7 +58,7 @@ impl Sandbox {
     }
     /// Untrusted tar contents are unpacked only inside an already isolated, read-only rootfs.
     pub fn unpack(&self) -> Result<()> {
-        self.run("/build/source", "tar -xf .source-archive --strip-components 1; rm .source-archive", false)
+        self.run("/build/source", "tar --no-same-owner -xf .source-archive --strip-components 1; rm .source-archive", false)
     }
 }
 #[cfg(test)]

@@ -17,16 +17,21 @@ pub fn build_native(sandbox: &Sandbox, base_config: &Path, system_root: &Path) -
     let original = fs::read_to_string(&limine)?;
     let fallback = limine_updater::fallback_path(&original)?;
     verify_image(&boot.join(&fallback))?;
+    let rendered = limine_updater::render(&original)?;
+    let fallback_block = rendered.split_once(limine_updater::FALLBACK).ok_or_else(|| error("missing fallback"))?.1;
+    if fallback_block.lines().take_while(|l| !l.starts_with('/')).any(|l| l.trim_start().starts_with("module_path:")) {
+        return Err(error("native deployment currently requires an initramfs-free base kernel; refusing to reuse a base initramfs with new modules"));
+    }
     fs::copy(base_config, sandbox.work.join("source/.config"))?;
     let snapshot = format!("Module                  Size  Used by\n{}", fs::read_to_string("/proc/modules")?);
     fs::write(sandbox.work.join("lsmod"), snapshot)?;
     let fragment = sandbox.environment.get("KCONFIG_FRAGMENT").map(String::as_str).unwrap_or("");
     let mut commands = hardware_scan::fragment_commands(fragment)?;
-    commands.push_str("scripts/config --file .config --disable LOCALVERSION_AUTO --set-str LOCALVERSION '-ru-linux-native'\nmake LLVM=1 LLVM_IAS=1 olddefconfig\nyes '' | make LLVM=1 LLVM_IAS=1 LSMOD=/build/lsmod localmodconfig\n");
-    // Save built-in state before localmodconfig so the root filesystem can never be demoted.
-    let base = fs::read_to_string(sandbox.work.join("source/.config"))?;
-    let builtin: Vec<_> = hardware_scan::states(&base).into_iter().filter(|(_, v)| v == "y").map(|(k, _)| k).collect();
+    commands.push_str("scripts/config --file .config --disable LOCALVERSION_AUTO --set-str LOCALVERSION '-ru-linux-native'\nmake LLVM=1 LLVM_IAS=1 olddefconfig\ncp .config /build/pre-localmodconfig.config\nyes '' | make LLVM=1 LLVM_IAS=1 LSMOD=/build/lsmod localmodconfig\n");
     sandbox.run("/build/source", &commands, false)?;
+    // Snapshot includes fragment overrides, before localmodconfig can demote a built-in root FS.
+    let base = fs::read_to_string(sandbox.work.join("pre-localmodconfig.config"))?;
+    let builtin: Vec<_> = hardware_scan::states(&base).into_iter().filter(|(_, v)| v == "y").map(|(k, _)| k).collect();
     let config_path = sandbox.work.join("source/.config");
     let extra: Vec<String> = sandbox.environment.get("KCONFIG_KEEP").map(|s| s.split_whitespace().map(str::to_owned).collect()).unwrap_or_default();
     let current = fs::read_to_string(&config_path)?;

@@ -10,7 +10,7 @@ pub fn fetch(cache: &Path, url: &str, commit: &str) -> Result<PathBuf> {
     validate(url, commit)?;
     let key = util::hash_bytes(format!("{url}\0{commit}").as_bytes())?;
     let path = cache.join(format!("git-{key}"));
-    let _lock = util::Lock::acquire(&cache.join(format!("git-{key}.lock")))?;
+    let _lock = util::Lock::wait(&cache.join(format!("git-{key}.lock")))?;
     if path.exists() {
         let actual = util::output(Command::new("git").arg("-C").arg(&path).args(["rev-parse", "HEAD"]))?;
         if !actual.eq_ignore_ascii_case(commit) { return Err(error("cached Git checkout does not match pinned commit")); }
