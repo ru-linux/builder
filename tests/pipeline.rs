@@ -71,11 +71,17 @@ fn isolated_c_to_real_apkv3_repository_and_cache() {
     let hash = util::hash_file(&archive).unwrap();
     let recipe_path = recipes.join("base/hello/recipe.toml");
     let old = fs::read_to_string(&recipe_path).unwrap();
+    let canary = root.join("host-secret");
+    fs::write(&canary, "host-only canary").unwrap();
     let recipe_text = old
         .replace(&"a".repeat(64), &hash)
         .replace(
             "[build]",
             "[dependencies]\nbuild=['support-virtual']\nruntime=['support']\n\n[build]",
+        )
+        .replace(
+            "test ! -e /host-secret",
+            &format!("test ! -e {}", util::quote(canary.to_str().unwrap())),
         )
         .replace(
             "test \"$JOBS\" -gt 0",
@@ -167,6 +173,9 @@ fn isolated_c_to_real_apkv3_repository_and_cache() {
     assert!(installed.join("usr/bin/hello").is_file());
     assert!(installed.join("usr/share/hello/readme").is_file());
     assert!(ok(cli(&config, &["build", "hello"])).contains("Cached hello"));
+    let forced = ok(cli(&config, &["build", "hello", "--force"]));
+    assert!(!forced.contains("Cached hello"));
+    assert!(!forced.contains("Cached support"));
     // Patch/local-recipe bytes invalidate the stamp even when recipe.toml is unchanged.
     fs::write(recipes.join("base/hello/extra.config"), "changed\n").unwrap();
     assert!(!ok(cli(&config, &["build", "hello"])).contains("Cached hello"));
