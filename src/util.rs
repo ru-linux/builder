@@ -58,8 +58,24 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
         .ok_or_else(|| error("missing parent directory"))?;
     fs::create_dir_all(parent)?;
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = File::options().write(true).create_new(true).open(&tmp)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let previous = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(error("atomic destination must not be a symlink"))
+        }
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
     let result = (|| {
+        if let Some(permissions) = previous {
+            file.set_permissions(permissions)?;
+        }
         file.write_all(contents)?;
         file.sync_all()?;
         fs::rename(&tmp, path)?;
@@ -124,10 +140,12 @@ pub fn files(root: &Path) -> Result<Vec<std::path::PathBuf>> {
         let mut entries = fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()?;
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            out.push(entry.path());
             if entry.file_type()?.is_dir() {
                 walk(&entry.path(), out)?;
-            } else {
-                out.push(entry.path());
             }
         }
         Ok(())
@@ -176,7 +194,7 @@ impl Drop for Lock {
 
 /// Hash a tree with explicit framing (type, path, mode, length, data), without following symlinks.
 pub fn hash_tree(root: &Path) -> Result<String> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     struct TreeReader {
         root: std::path::PathBuf,
         paths: std::vec::IntoIter<std::path::PathBuf>,
@@ -210,7 +228,11 @@ pub fn hash_tree(root: &Path) -> Result<String> {
                     "{}:{}:{}:",
                     rel.len(),
                     metadata.permissions().mode(),
-                    metadata.len()
+                    if metadata.is_file() || metadata.file_type().is_symlink() {
+                        metadata.len()
+                    } else {
+                        0
+                    }
                 )
                 .into_bytes();
                 header.extend_from_slice(rel);
@@ -220,15 +242,26 @@ pub fn hash_tree(root: &Path) -> Result<String> {
                 } else if metadata.is_file() {
                     header.push(b'F');
                     self.file = Some(File::open(path)?);
+                } else if metadata.is_dir() {
+                    header.push(b'D');
+                } else if metadata.file_type().is_char_device()
+                    || metadata.file_type().is_block_device()
+                {
+                    header.push(b'V');
+                    header.extend_from_slice(&metadata.rdev().to_le_bytes());
                 } else {
-                    return Err(std::io::Error::other("unsupported fingerprint file type"));
+                    return Err(std::io::Error::other(
+                        "sockets/FIFOs are not permitted in immutable build inputs",
+                    ));
                 }
                 self.header = std::io::Cursor::new(header);
             }
         }
     }
     let mut paths = files(root)?;
-    paths.retain(|p| !p.components().any(|c| c.as_os_str() == ".git"));
+    if root.exists() {
+        paths.insert(0, root.into());
+    }
     let mut reader = TreeReader {
         root: root.into(),
         paths: paths.into_iter(),
@@ -254,5 +287,47 @@ mod tests {
             hash_bytes(b"abc").unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn fingerprints_include_empty_directories_modes_and_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("builder-tree-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let initial = hash_tree(&dir).unwrap();
+        fs::create_dir(dir.join("empty")).unwrap();
+        assert_ne!(initial, hash_tree(&dir).unwrap());
+        fs::write(dir.join("file"), b"bytes").unwrap();
+        let a = hash_tree(&dir).unwrap();
+        fs::set_permissions(dir.join("file"), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_ne!(a, hash_tree(&dir).unwrap());
+        symlink("missing-target", dir.join("link")).unwrap();
+        let b = hash_tree(&dir).unwrap();
+        assert_eq!(b, hash_tree(&dir).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn atomic_writes_preserve_modes_and_refuse_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("builder-atomic-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("config");
+        atomic_write(&path, b"first").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        let link = dir.join("link");
+        symlink(&path, &link).unwrap();
+        assert!(atomic_write(&link, b"wrong").is_err());
+        assert_eq!(fs::read(path).unwrap(), b"second");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

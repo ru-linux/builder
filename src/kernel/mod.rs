@@ -155,4 +155,18 @@ mod tests {
     fn rejects_non_kernel_image() {
         assert!(verify_image(Path::new("Cargo.toml")).is_err());
     }
+
+    #[test]
+    fn accepts_x86_boot_header_but_rejects_corruption() {
+        let path = std::env::temp_dir().join(format!("builder-bzimage-{}", std::process::id()));
+        let mut bytes = vec![0_u8; 4096];
+        bytes[0x202..0x206].copy_from_slice(b"HdrS");
+        bytes[0x1fe..0x200].copy_from_slice(&[0x55, 0xaa]);
+        fs::write(&path, &bytes).unwrap();
+        verify_image(&path).unwrap();
+        bytes[0x202] = 0;
+        fs::write(&path, &bytes).unwrap();
+        assert!(verify_image(&path).is_err());
+        fs::remove_file(path).unwrap();
+    }
 }

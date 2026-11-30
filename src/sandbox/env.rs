@@ -52,4 +52,36 @@ mod tests {
         let set: std::collections::BTreeSet<_> = keys.into_iter().collect();
         assert_eq!(set.len(), 8);
     }
+
+    #[test]
+    fn injects_profile_and_kernel_contract_without_host_environment() {
+        let profiles = crate::recipe::parser::profiles(std::path::Path::new(
+            "tests/fixtures/recipes/profiles",
+        ))
+        .unwrap();
+        let recipe = crate::recipe::parser::parse(
+            include_str!("../../tests/fixtures/recipes/base/hello/recipe.toml"),
+            "recipe.toml".into(),
+        )
+        .unwrap();
+        let env = super::environment(&profiles["server-v3"], &recipe, None, 3).unwrap();
+        for key in [
+            "BUILDDIR",
+            "DESTDIR",
+            "JOBS",
+            "FILES",
+            "PATCHES",
+            "KCFLAGS",
+            "KCONFIG_FRAGMENT",
+            "KCONFIG_KEEP",
+        ] {
+            assert!(env.contains_key(key));
+        }
+        assert_eq!(env["JOBS"], "3");
+        assert_eq!(env["BUILDDIR"], "/build/out");
+        assert_ne!(env["BUILDDIR"], env["DESTDIR"]);
+        assert!(env["KCFLAGS"].contains("-march=x86-64-v3"));
+        assert!(!env.contains_key("LD_PRELOAD"));
+        assert!(super::environment(&profiles["server-v3"], &recipe, None, 0).is_err());
+    }
 }

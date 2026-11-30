@@ -29,6 +29,14 @@ pub fn render(old: &str) -> Result<String> {
         .ok_or_else(|| {
             error("Limine has no usable base kernel entry; refusing to remove fallback")
         })?;
+    if !fallback.iter().any(|s| s.trim() == "protocol: linux")
+        || fallback.iter().any(|s| s.starts_with("//"))
+    {
+        return Err(error("fallback must be a standalone Linux entry"));
+    }
+    if entries.iter().filter(|e| e[0].trim() == FALLBACK).count() > 1 {
+        return Err(error("duplicate fallback entries"));
+    }
     if fallback
         .iter()
         .filter(|s| s.trim().starts_with("path:"))
@@ -140,5 +148,15 @@ mod tests {
             BASE
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn duplicate_fallback_and_non_linux_protocol_are_rejected() {
+        assert!(render(&format!("{BASE}{BASE}")).is_err());
+        assert!(render(&BASE.replace("protocol: linux", "protocol: efi")).is_err());
+        assert!(fallback_path(&BASE.replace("/vmlinuz-ru-linux", "/../outside")).is_err());
+        assert!(
+            fallback_path(&BASE.replace("/vmlinuz-ru-linux", "/vmlinuz-ru-linux-native")).is_err()
+        );
     }
 }

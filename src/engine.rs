@@ -116,7 +116,7 @@ fn stage(
     util::run(
         Command::new("cp")
             .args(["-Rp"])
-            .arg(&config.rootfs)
+            .arg(fs::canonicalize(&config.rootfs)?)
             .arg(&rootfs),
     )?;
     let files = recipe
@@ -191,8 +191,15 @@ fn fingerprint(
     let local = util::hash_tree(recipe.path.parent().ok_or_else(|| error("recipe parent"))?)?;
     let patches = util::hash_tree(&config.recipes.join("patches").join(recipe.name()))?;
     let engine = util::hash_file(&std::env::current_exe()?)?;
+    let apk_version = util::output(Command::new(&config.apk).arg("--version"))?;
+    let signing_key = config
+        .sign_key
+        .as_ref()
+        .map(|p| util::hash_file(p))
+        .transpose()?
+        .unwrap_or_default();
     let key = format!(
-        "builder-v1\0{engine}\0{local}\0{patches}\0{}\0{}\0{root_hash}\0{}",
+        "builder-v2\0{engine}\0{apk_version}\0{signing_key}\0{local}\0{patches}\0{}\0{}\0{root_hash}\0{}",
         profile.data,
         variant.unwrap_or(""),
         dependency_hashes.join("\0")
@@ -273,6 +280,82 @@ fn prefetch(
         Ok(all)
     })
 }
+fn selected_variant<'a>(
+    recipe: &'a Recipe,
+    alias: &str,
+    requested: Option<&str>,
+) -> Result<Option<(String, &'a Value)>> {
+    let implicit = get(&recipe.data, &["variants"])
+        .and_then(Value::as_table)
+        .and_then(|vs| {
+            vs.iter()
+                .find(|(_, v)| recipe.package_name(Some(v)) == alias && alias != recipe.name())
+                .map(|(n, _)| n.as_str())
+        })
+        .or_else(|| optional(&recipe.data, &["subpackages", alias, "variant"]));
+    if let (Some(wanted), Some(implied)) = (requested, implicit) {
+        if wanted != implied {
+            return Err(error(format!(
+                "{alias} requires variant {implied}, not {wanted}"
+            )));
+        }
+    }
+    recipe.variant(requested.or(implicit))
+}
+/// Resolve aliases to an owner+variant before any source fetch. Conflicting variants fail explicitly.
+fn plan_variants(
+    recipes: &[Recipe],
+    graph: &recipe::graph::Graph,
+    target: &str,
+    requested: Option<&str>,
+) -> Result<BTreeMap<usize, Option<String>>> {
+    let root = *graph
+        .providers
+        .get(target)
+        .ok_or_else(|| error("unknown target"))?;
+    let mut selections = BTreeMap::new();
+    selections.insert(
+        root,
+        selected_variant(&recipes[root], target, requested)?.map(|(n, _)| n),
+    );
+    let mut pending = vec![root];
+    while let Some(i) = pending.pop() {
+        let r = &recipes[i];
+        for dep in list(&r.data, &["dependencies", "build"])?
+            .into_iter()
+            .chain(list(&r.data, &["dependencies", "runtime"])?)
+        {
+            let Some(&owner) = graph.providers.get(&dep) else {
+                continue;
+            };
+            let selected = selected_variant(&recipes[owner], &dep, None)?.map(|(n, _)| n);
+            if let Some(existing) = selections.get(&owner) {
+                if existing != &selected {
+                    return Err(error(format!(
+                        "incompatible variants required for {}: {existing:?} and {selected:?}",
+                        recipes[owner].name()
+                    )));
+                }
+            } else {
+                selections.insert(owner, selected);
+                pending.push(owner);
+            }
+        }
+    }
+    for (&i, name) in &selections {
+        if recipes[i]
+            .variant(name.as_deref())?
+            .and_then(|(_, v)| get(v, &["local_build"]))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            return Err(error(
+                "local variants cannot enter the server repository; use build-native-kernel",
+            ));
+        }
+    }
+    Ok(selections)
+}
 pub fn build(
     config: &Config,
     target: &str,
@@ -284,10 +367,13 @@ pub fn build(
     let _repo = util::Lock::acquire(&config.output.join(".builder.lock"))?;
     let (recipes, profiles, graph) = load(config)?;
     let order = graph.order(Some(target))?;
-    let &target_id = graph
-        .providers
-        .get(target)
-        .ok_or_else(|| error("unknown target"))?;
+    let selections = plan_variants(&recipes, &graph, target, requested_variant)?;
+    if !config.rootfs.is_dir() {
+        return Err(error(
+            "provision the configured toolchain rootfs before building",
+        ));
+    }
+    util::output(Command::new(&config.apk).arg("--version"))?;
     let sources = prefetch(config, &recipes, &order)?;
     let root_hash = util::hash_tree(&config.rootfs)?;
     let mut built: BTreeMap<usize, String> = BTreeMap::new();
@@ -299,28 +385,8 @@ pub fn build(
     };
     for &i in &order {
         let r = &recipes[i];
-        let implicit_variant = get(&r.data, &["variants"])
-            .and_then(Value::as_table)
-            .and_then(|vs| {
-                vs.iter()
-                    .find(|(_, v)| r.package_name(Some(v)) == target && target != r.name())
-                    .map(|(n, _)| n.as_str())
-            });
-        let variant = r.variant(if i == target_id {
-            requested_variant.or(implicit_variant)
-        } else {
-            None
-        })?;
+        let variant = r.variant(selections[&i].as_deref())?;
         let value = variant.as_ref().map(|(_, v)| *v);
-        if value
-            .and_then(|v| get(v, &["local_build"]))
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            return Err(error(
-                "local variants cannot enter the server repository; use build-native-kernel",
-            ));
-        }
         let profile_name = value
             .and_then(|v| optional(v, &["profile"]))
             .unwrap_or(string(&r.data, &["build", "profile"])?);
@@ -424,5 +490,26 @@ mod tests {
         assert!(clean(&c).is_err());
         assert!(root.join("precious").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn alias_variant_requirements_are_checked_before_source_fetch() {
+        let r = parser::parse(
+            include_str!("../tests/fixtures/recipes/base/hello/recipe.toml"),
+            "r".into(),
+        )
+        .unwrap();
+        let recipes = vec![r];
+        let g = recipe::graph::Graph::new(&recipes).unwrap();
+        let p = plan_variants(&recipes, &g, "hello-test", None).unwrap();
+        assert_eq!(p[&0].as_deref(), Some("test"));
+        assert!(plan_variants(&recipes, &g, "hello-test", Some("missing")).is_err());
+        let mut local = recipes[0].clone();
+        local.data["variants"]["test"]
+            .as_table_mut()
+            .unwrap()
+            .insert("local_build".into(), Value::Boolean(true));
+        let g = recipe::graph::Graph::new(&[local.clone()]).unwrap();
+        assert!(plan_variants(&[local], &g, "hello-test", None).is_err());
     }
 }

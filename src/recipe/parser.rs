@@ -18,6 +18,24 @@ pub fn keys(v: &Value, allowed: &[&str], label: &str) -> Result<()> {
     }
     Ok(())
 }
+fn strings(v: &Value, names: &[&str], label: &str) -> Result<()> {
+    for name in names {
+        if let Some(value) = v.get(*name) {
+            if value.as_str().is_none() {
+                return Err(error(format!("{label}.{name}: expected string")));
+            }
+        }
+    }
+    Ok(())
+}
+fn boolean(v: &Value, name: &str) -> Result<()> {
+    if let Some(value) = v.get(name) {
+        if value.as_bool().is_none() {
+            return Err(error(format!("{name}: expected boolean")));
+        }
+    }
+    Ok(())
+}
 pub fn read(path: &Path) -> Result<Value> {
     fs::read_to_string(path)?
         .parse()
@@ -52,6 +70,7 @@ pub fn parse(text: &str, path: PathBuf) -> Result<Recipe> {
         ],
         "package",
     )?;
+    strings(package, &["group", "homepage"], "package")?;
     for key in ["name", "version", "description", "license"] {
         string(&data, &["package", key])?;
     }
@@ -76,6 +95,8 @@ pub fn parse(text: &str, path: PathBuf) -> Result<Recipe> {
             .ok_or_else(|| error("git source must be a ru-linux fork"))?;
         util::name(repo.trim_end_matches(".git"))?;
         hex(string(source, &["commit"])?, 40)?;
+        strings(source, &["branch"], "source")?;
+        boolean(source, "shallow")?;
     } else {
         keys(source, &["url", "sha256", "mirrors"], "source")?;
         https(string(source, &["url"])?)?;
@@ -117,6 +138,7 @@ pub fn parse(text: &str, path: PathBuf) -> Result<Recipe> {
         return Err(error("unsupported build system"));
     }
     util::name(string(build, &["profile"])?)?;
+    strings(build, &["toolchain", "default_variant"], "build")?;
     for key in ["out_of_tree", "prepare_network"] {
         if let Some(v) = build.get(key) {
             if v.as_bool().is_none() {
@@ -138,6 +160,11 @@ pub fn parse(text: &str, path: PathBuf) -> Result<Recipe> {
     if let Some(variants) = data.get("variants") {
         for (name, v) in table(variants, &[])? {
             util::name(name)?;
+            strings(
+                v,
+                &["description", "profile", "package_suffix", "localversion"],
+                "variant",
+            )?;
             keys(
                 v,
                 &[
@@ -176,6 +203,7 @@ pub fn parse(text: &str, path: PathBuf) -> Result<Recipe> {
     if let Some(subs) = data.get("subpackages") {
         for (name, v) in table(subs, &[])? {
             util::name(name)?;
+            strings(v, &["description", "variant"], "subpackage")?;
             keys(v, &["description", "files", "variant"], "subpackage")?;
             let paths = list(v, &["files"])?;
             if paths.is_empty() {
@@ -299,7 +327,97 @@ pub fn profiles(dir: &Path) -> Result<BTreeMap<String, Profile>> {
         if !["server", "local"].contains(&string(&resolved, &["profile", "scope"])?) {
             return Err(error("invalid profile scope"));
         }
-        for group in list(&resolved, &["profile", "flag_order"])? {
+        strings(
+            header,
+            &[
+                "inherits",
+                "description",
+                "target",
+                "march",
+                "mtune",
+                "default_toolchain",
+            ],
+            "profile",
+        )?;
+        let order = list(&resolved, &["profile", "flag_order"])?;
+        if order.iter().collect::<BTreeSet<_>>().len() != order.len() {
+            return Err(error("profile.flag_order contains duplicates"));
+        }
+        for (name, tools) in table(&resolved, &["toolchains"])? {
+            util::name(name)?;
+            keys(
+                tools,
+                &[
+                    "description",
+                    "cc",
+                    "cxx",
+                    "ld",
+                    "ar",
+                    "nm",
+                    "ranlib",
+                    "strip",
+                    "objcopy",
+                    "objdump",
+                    "readelf",
+                    "thinlto",
+                    "ldflags",
+                    "rustflags",
+                ],
+                "toolchain",
+            )?;
+            strings(
+                tools,
+                &[
+                    "description",
+                    "cc",
+                    "cxx",
+                    "ld",
+                    "ar",
+                    "nm",
+                    "ranlib",
+                    "strip",
+                    "objcopy",
+                    "objdump",
+                    "readelf",
+                ],
+                "toolchain",
+            )?;
+            boolean(tools, "thinlto")?;
+            list(tools, &["ldflags"])?;
+            list(tools, &["rustflags"])?;
+            for tool in ["cc", "cxx", "ld", "ar", "nm", "ranlib"] {
+                string(tools, &[tool])?;
+            }
+        }
+        let default_toolchain = string(&resolved, &["profile", "default_toolchain"])?;
+        if get(&resolved, &["toolchains", default_toolchain]).is_none() {
+            return Err(error("unknown default toolchain"));
+        }
+        if let Some(kernel) = resolved.get("kernel") {
+            keys(kernel, &["make_flags", "kcflags", "kconfig"], "kernel")?;
+            for key in ["make_flags", "kcflags", "kconfig"] {
+                list(kernel, &[key])?;
+            }
+        }
+        if let Some(systems) = resolved.get("build_systems") {
+            keys(
+                systems,
+                &["cmake", "meson", "make", "autotools", "cargo", "custom"],
+                "build_systems",
+            )?;
+            for value in table(systems, &[])?.values() {
+                keys(value, &["options"], "build_systems options")?;
+                list(value, &["options"])?;
+            }
+        }
+        if let Some(paths) = resolved.get("paths") {
+            for value in table(paths, &[])?.values() {
+                if !value.as_str().is_some_and(|s| s.starts_with('/')) {
+                    return Err(error("profile filesystem paths must be absolute strings"));
+                }
+            }
+        }
+        for group in order {
             let flags = get(&resolved, &["flags", &group])
                 .ok_or_else(|| error(format!("missing flags.{group}")))?;
             keys(flags, &FLAG_KEYS, "flags")?;
@@ -366,6 +484,13 @@ pub fn validate_profiles(recipes: &[Recipe], profiles: &BTreeMap<String, Profile
                     return Err(error(format!("unknown disabled flag group: {group}")));
                 }
             }
+            if let Some(groups) = get(&r.data, &["build", "flags"]).and_then(Value::as_table) {
+                for group in groups.keys() {
+                    if get(&p.data, &["flags", group]).is_none() {
+                        return Err(error(format!("unknown overridden flag group: {group}")));
+                    }
+                }
+            }
             p.environment(r, v)?;
         }
     }
@@ -396,5 +521,50 @@ mod tests {
         let v = r.variant(Some("native")).unwrap().unwrap();
         assert_eq!(r.steps("build", Some(v.1)).unwrap(), ["base", "native"]);
         assert_eq!(r.package_name(Some(v.1)), "hello-native");
+    }
+
+    #[test]
+    fn missing_tables_and_wrong_optional_types_are_errors_not_panics() {
+        for text in [
+            "",
+            "[package]\nname='a'",
+            &MIN.replace("profile='server-v3'", "profile='server-v3'\ntoolchain=3"),
+            &format!("{MIN}\n[variants.test]\nprofile=42"),
+            &format!("{MIN}\n[subpackages.headers]\nfiles=['../outside']"),
+        ] {
+            assert!(parse(text, "recipe.toml".into()).is_err());
+        }
+    }
+    #[test]
+    fn inheritance_cycle_and_unknown_parent_are_rejected() {
+        let dir = std::env::temp_dir().join(format!("builder-profiles-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("a.toml"), "[profile]\nname='a'\ninherits='b'").unwrap();
+        fs::write(dir.join("b.toml"), "[profile]\nname='b'\ninherits='a'").unwrap();
+        assert!(profiles(&dir)
+            .unwrap_err()
+            .to_string()
+            .contains("inheritance cycle"));
+        fs::remove_file(dir.join("b.toml")).unwrap();
+        assert!(profiles(&dir)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown profile"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn flag_group_replacement_is_not_an_append() {
+        let profiles = profiles(Path::new("tests/fixtures/recipes/profiles")).unwrap();
+        let r = parse(
+            &format!("{MIN}\n[build.flags.optimize]\ncflags=['-O2']"),
+            "recipe.toml".into(),
+        )
+        .unwrap();
+        let env = profiles["server-v3"].environment(&r, None).unwrap();
+        assert!(env["CFLAGS"].contains("-O2"));
+        assert!(!env["CFLAGS"].contains("-O3"));
+        assert!(env["CXXFLAGS"].contains("-O2"));
+        assert!(!env["LDFLAGS"].contains("-Wl,-O2"));
+        assert!(env["CFLAGS"].contains("-flto=thin"));
     }
 }

@@ -168,4 +168,18 @@ mod tests {
         assert!(move_path(Path::new("/missing"), Path::new("/missing"), "../etc").is_err());
         assert!(move_path(Path::new("/missing"), Path::new("/missing"), "/etc").is_err());
     }
+
+    #[test]
+    fn subpackage_symlink_parent_cannot_escape_destdir() {
+        let dir = std::env::temp_dir().join(format!("builder-split-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let from = dir.join("from");
+        let to = dir.join("to");
+        fs::create_dir(&from).unwrap();
+        fs::write(dir.join("precious"), "keep").unwrap();
+        std::os::unix::fs::symlink(&dir, from.join("usr")).unwrap();
+        assert!(move_path(&from, &to, "usr/precious").is_err());
+        assert_eq!(fs::read_to_string(dir.join("precious")).unwrap(), "keep");
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

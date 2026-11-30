@@ -135,4 +135,26 @@ mod tests {
         g.edges[1].push(1);
         assert!(g.order(None).is_err());
     }
+
+    #[test]
+    fn provides_and_subpackage_dependencies_resolve_and_collisions_fail() {
+        let text = include_str!("../../tests/fixtures/recipes/base/hello/recipe.toml");
+        let a = super::super::parser::parse(text, "a".into()).unwrap();
+        let mut b = super::super::parser::parse(
+            &text.replace("name = \"hello\"", "name = \"other\""),
+            "b".into(),
+        )
+        .unwrap();
+        assert!(Graph::new(&[a.clone(), b.clone()]).is_err());
+        b.data["package"].as_table_mut().unwrap().remove("provides");
+        b.data.as_table_mut().unwrap().remove("subpackages");
+        b.data.as_table_mut().unwrap().remove("variants");
+        b.data.as_table_mut().unwrap().insert(
+            "dependencies".into(),
+            "build=['hello-doc','hello-virtual']".parse().unwrap(),
+        );
+        let g = Graph::new(&[a, b]).unwrap();
+        assert_eq!(g.order(Some("other")).unwrap(), [0, 1]);
+        assert_eq!(g.edges[1], [0]);
+    }
 }

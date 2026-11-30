@@ -40,6 +40,22 @@ impl Config {
             ],
             "builder config",
         )?;
+        for key in [
+            "recipes", "cache", "work", "output", "rootfs", "apk", "sign_key",
+        ] {
+            if let Some(v) = data.get(key) {
+                if v.as_str().filter(|s| !s.is_empty()).is_none() {
+                    return Err(error(format!(
+                        "builder.{key}: expected nonempty path string"
+                    )));
+                }
+            }
+        }
+        if let Some(jobs) = data.get("jobs") {
+            if jobs.as_integer().filter(|&n| n > 0).is_none() {
+                return Err(error("builder.jobs: expected positive integer"));
+            }
+        }
         let cwd = std::env::current_dir()?;
         let resolve = |p: &str| -> Result<PathBuf> {
             let p = Path::new(p);
